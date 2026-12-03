@@ -10,6 +10,38 @@ There is no Mac in the loop. GitHub Actions builds, tests and uploads everything
 - `Sources/` app code, `Tests/` unit tests (Swift Testing). Only pure logic is tested: LiDAR, camera and ARKit do not run in the simulator.
 - Bundle ID: `com.exaltedpixels.Fathom`.
 
+## How the app works
+
+| Folder | What |
+|---|---|
+| `Sources/Capture` | Pure logic: keyframe selection (tracking, speed, novelty, blur, coverage gain), motion meter, sharpness, coverage grid, mesh file format, scan manifest |
+| `Sources/Scan` | ARKit session (`ScanEngine`): LiDAR mesh with classification, scene depth, high resolution keyframes, focus and exposure lock, coverage overlay, warnings, haptics |
+| `Sources/Processing` | Mesh cleanup, Object Capture (`PhotogrammetrySession`, `.reduced` detail, the only level iOS offers), fallback: photos projected onto the LiDAR mesh, OBJ and PLY writers |
+| `Sources/Library` | Scan list, 3D preview with orbit and two-tap measuring, export through the share sheet |
+
+Object mode with 10 or more keyframes tries Object Capture first. Room mode, or a failed, cancelled, memory-starved or overheated Object Capture, uses the LiDAR mesh with projected photos. RoomPlan is not used: it outputs walls and boxes, not a textured mesh.
+
+Each scan is a folder in the app's Documents (visible in Files, On My iPhone, Fathom):
+
+| File | Content |
+|---|---|
+| `scan.json` | Mode, keyframes with camera pose and intrinsics (ARKit conventions, metres) |
+| `frame-N.heic` | Keyframe photo, sensor orientation (landscape) |
+| `depth-N.f32`, `confidence-N.u8` | LiDAR depth (Float32, metres) and confidence, row by row, with their own camera in `scan.json` |
+| `mesh.bin`, `mesh-clean.bin` | Raw and cleaned LiDAR mesh (`MeshData` format) |
+| `result.json`, `model.usdz` or `textured/` | Processing result |
+
+### Needs testing on a device
+
+The simulator has no LiDAR, so none of this runs in CI:
+
+- Coverage colours, warnings and haptics while scanning.
+- Focus, exposure and white balance staying locked (ARKit may override them).
+- Object Capture: whether it accepts the samples, the gravity axes (`Gravity.inDeviceFrame`, derived, not documented by Apple), real-world scale, and run time.
+- Fallback texture alignment, and run time on large room meshes.
+- USDZ and OBJ export through SceneKit and ModelIO, and measuring on the photo model.
+- Processing stops if the app stays in the background for more than about 30 seconds.
+
 ## CI (`.github/workflows/ios.yml`)
 
 Runner: `xcode-27`, GitHub's hosted Xcode 27 image (the same label TubeRemote, LensLink and Buzzwire-Godot use). Free for this public repo.
