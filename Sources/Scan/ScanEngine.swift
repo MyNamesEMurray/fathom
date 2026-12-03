@@ -52,7 +52,7 @@ final class ScanEngine: NSObject, ARSessionDelegate, @unchecked Sendable {
     private var directory: URL?
     private var stopCompletion: (@Sendable (URL?) -> Void)?
 
-    private static let material: SCNMaterial = {
+    private let material: SCNMaterial = {
         let material = SCNMaterial()
         material.lightingModel = .constant
         material.diffuse.contents = UIColor.white
@@ -323,7 +323,7 @@ final class ScanEngine: NSObject, ARSessionDelegate, @unchecked Sendable {
                                             usesFloatComponents: true, componentsPerVector: 4, bytesPerComponent: 4,
                                             dataOffset: 0, dataStride: MemoryLayout<SIMD4<Float>>.stride)
         let geometry = SCNGeometry(sources: [vertices, colorSource], elements: [SCNGeometryElement(indices: mesh.indices, primitiveType: .triangles)])
-        geometry.materials = [Self.material]
+        geometry.materials = [material]
         return geometry
     }
 
