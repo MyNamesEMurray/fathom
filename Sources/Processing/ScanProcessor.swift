@@ -2,27 +2,39 @@ import CoreImage
 import CoreMotion
 import Foundation
 import RealityKit
+import UIKit
 
 struct ProcessingProgress: Equatable, Sendable {
     var stage: String
     var fraction: Double?
 }
 
-enum ProcessingMethod: String, Codable, Sendable {
+enum ProcessingMethod: String, Codable, Hashable, Sendable {
     case photogrammetry
     case projectedTextures
 }
 
-struct ProcessingResult: Codable, Equatable, Sendable {
+struct ProcessingResult: Codable, Hashable, Sendable {
     var method: ProcessingMethod
     var model: String
 }
 
 final class ScanProcessor: @unchecked Sendable {
+    static let shared = ScanProcessor()
+
     private let lock = NSLock()
     private var session: PhotogrammetrySession?
     private let context = CIContext()
     private let maxTextureSize: CGFloat = 2048
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil) { [self] _ in
+            abortPhotogrammetry()
+        }
+        NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil) { [self] _ in
+            if ProcessInfo.processInfo.thermalState == .critical { abortPhotogrammetry() }
+        }
+    }
 
     func abortPhotogrammetry() {
         lock.withLock { session }?.cancel()

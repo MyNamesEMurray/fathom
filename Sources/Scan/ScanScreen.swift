@@ -3,7 +3,9 @@ import SceneKit
 import SwiftUI
 
 struct ScanScreen: View {
+    var onSaved: (URL) -> Void
     @State private var model = ScanModel()
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         if ScanEngine.isSupported {
@@ -11,6 +13,11 @@ struct ScanScreen: View {
         } else {
             ContentUnavailableView("LiDAR Scanner required", systemImage: "sensor",
                                    description: Text("Fathom needs an iPhone or iPad with a LiDAR Scanner."))
+                .overlay(alignment: .topLeading) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                        .labelStyle(.iconOnly)
+                        .padding()
+                }
         }
     }
 
@@ -34,6 +41,14 @@ struct ScanScreen: View {
             .padding()
             .animation(.default, value: model.status.warning)
         }
+        .overlay(alignment: .topLeading) {
+            if model.phase != .scanning {
+                Button("Close", systemImage: "xmark") { dismiss() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    .padding()
+            }
+        }
         .onAppear { model.preview() }
         .onDisappear { model.engine.pause() }
         .sensoryFeedback(.impact(weight: .light), trigger: model.status.keyframes) { _, new in new > 0 }
@@ -55,28 +70,9 @@ struct ScanScreen: View {
             case .scanning:
                 Text("\(model.status.keyframes) frames")
                     .font(.headline.monospacedDigit())
-                captureButton("Stop", systemImage: "stop.circle.fill", action: model.stop)
+                captureButton("Stop", systemImage: "stop.circle.fill") { model.stop(onSaved: onSaved) }
             case .saving:
                 ProgressView("Saving")
-            case .saved(let keyframes):
-                Text("Saved \(keyframes) frames")
-                    .font(.headline)
-                captureButton("Build model", systemImage: "cube", action: model.process)
-                Button("New scan", systemImage: "arrow.counterclockwise", action: model.preview)
-            case .processing(let progress):
-                if let fraction = progress.fraction {
-                    ProgressView(progress.stage, value: fraction)
-                } else {
-                    ProgressView(progress.stage)
-                }
-                Text("Keep Fathom open until the model is ready.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Button("Cancel", role: .cancel, action: model.cancelProcessing)
-            case .processed(let result):
-                Text(result.method == .photogrammetry ? "Photo model ready" : "LiDAR model ready")
-                    .font(.headline)
-                captureButton("New scan", systemImage: "arrow.counterclockwise", action: model.preview)
             case .failed:
                 Text("The scan could not be saved")
                     .font(.headline)
