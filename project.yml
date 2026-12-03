@@ -28,6 +28,9 @@ targets:
         CFBundleDisplayName: Fathom
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: Fathom uses the camera and LiDAR Scanner to capture 3D scans.
+        UIRequiredDeviceCapabilities:
+          - arkit
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

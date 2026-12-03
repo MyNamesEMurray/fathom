@@ -4,14 +4,8 @@ import SwiftUI
 struct FathomApp: App {
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ScanScreen()
         }
-    }
-}
-
-struct ContentView: View {
-    var body: some View {
-        ContentUnavailableView("Fathom", systemImage: "cube.transparent", description: Text(AppInfo.versionLine(Bundle.main.infoDictionary ?? [:])))
     }
 }
 
