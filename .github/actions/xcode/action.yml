@@ -1,0 +1,44 @@
+name: Xcode 27 and project
+description: Selects the newest release Xcode 27, installs XcodeGen (cached) and generates Fathom.xcodeproj.
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode 27
+      shell: bash
+      run: |
+        # App Store Connect rejects builds from older SDKs, and betas cannot upload, so take the newest release Xcode 27.
+        XCODE=$(ls -d /Applications/Xcode_27.*.app /Applications/Xcode_27.app 2>/dev/null | grep -vi beta | sort -V | tail -1)
+        if [ -z "$XCODE" ]; then
+          echo "::error::No release Xcode 27 on this runner image. Installed:"
+          ls /Applications | grep -i xcode || true
+          exit 1
+        fi
+        sudo xcode-select -s "$XCODE"
+        xcodebuild -version
+        xcodebuild -showsdks | grep -i iphoneos
+    - name: Resolve XcodeGen version
+      id: xcodegen
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: echo "version=$(gh api repos/yonaskolb/XcodeGen/releases/latest --jq .tag_name)" >> "$GITHUB_OUTPUT"
+    - name: Cache XcodeGen
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ~/xcodegen
+        key: xcodegen-${{ steps.xcodegen.outputs.version }}
+    - name: Download XcodeGen
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ steps.xcodegen.outputs.version }}
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" "https://github.com/yonaskolb/XcodeGen/releases/download/$VERSION/xcodegen.zip"
+        unzip -q "$RUNNER_TEMP/xcodegen.zip" -d ~
+        test -x ~/xcodegen/bin/xcodegen
+    - name: Generate project
+      shell: bash
+      run: |
+        ~/xcodegen/bin/xcodegen --version
+        ~/xcodegen/bin/xcodegen generate

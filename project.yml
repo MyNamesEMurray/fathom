@@ -1,0 +1,51 @@
+name: Fathom
+options:
+  bundleIdPrefix: com.exaltedpixels
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: "27.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+targets:
+  Fathom:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - Assets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.exaltedpixels.Fathom
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: Fathom
+        UILaunchScreen: {}
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+  FathomTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+    dependencies:
+      - target: Fathom
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.exaltedpixels.FathomTests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Fathom:
+    build:
+      targets:
+        Fathom: all
+    test:
+      targets:
+        - FathomTests
