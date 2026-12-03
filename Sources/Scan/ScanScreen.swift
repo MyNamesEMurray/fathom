@@ -3,7 +3,7 @@ import SceneKit
 import SwiftUI
 
 struct ScanScreen: View {
-    var onSaved: (URL) -> Void
+    var onSaved: @MainActor @Sendable (URL) -> Void
     @State private var model = ScanModel()
     @Environment(\.dismiss) private var dismiss
 
