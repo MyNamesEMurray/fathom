@@ -61,6 +61,21 @@ struct ScanScreen: View {
             case .saved(let keyframes):
                 Text("Saved \(keyframes) frames")
                     .font(.headline)
+                captureButton("Build model", systemImage: "cube", action: model.process)
+                Button("New scan", systemImage: "arrow.counterclockwise", action: model.preview)
+            case .processing(let progress):
+                if let fraction = progress.fraction {
+                    ProgressView(progress.stage, value: fraction)
+                } else {
+                    ProgressView(progress.stage)
+                }
+                Text("Keep Fathom open until the model is ready.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Cancel", role: .cancel, action: model.cancelProcessing)
+            case .processed(let result):
+                Text(result.method == .photogrammetry ? "Photo model ready" : "LiDAR model ready")
+                    .font(.headline)
                 captureButton("New scan", systemImage: "arrow.counterclockwise", action: model.preview)
             case .failed:
                 Text("The scan could not be saved")

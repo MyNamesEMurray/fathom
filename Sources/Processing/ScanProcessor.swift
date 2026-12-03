@@ -1,0 +1,166 @@
+import CoreImage
+import Foundation
+import RealityKit
+
+struct ProcessingProgress: Equatable, Sendable {
+    var stage: String
+    var fraction: Double?
+}
+
+enum ProcessingMethod: String, Codable, Sendable {
+    case photogrammetry
+    case projectedTextures
+}
+
+struct ProcessingResult: Codable, Equatable, Sendable {
+    var method: ProcessingMethod
+    var model: String
+}
+
+final class ScanProcessor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var session: PhotogrammetrySession?
+    private let context = CIContext()
+    private let maxTextureSize: CGFloat = 2048
+
+    func abortPhotogrammetry() {
+        lock.withLock { session }?.cancel()
+    }
+
+    func process(_ directory: URL, progress: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> ProcessingResult {
+        progress(ProcessingProgress(stage: "Cleaning mesh"))
+        let manifest = try JSONDecoder().decode(ScanManifest.self, from: Data(contentsOf: directory.appending(path: "scan.json")))
+        let mesh = MeshCleanup.clean(try MeshData(decoding: Data(contentsOf: directory.appending(path: "mesh.bin"))))
+        try mesh.encoded().write(to: directory.appending(path: "mesh-clean.bin"))
+        try Task.checkCancellation()
+
+        var result: ProcessingResult?
+        if manifest.mode == .object, manifest.keyframes.count >= 10, PhotogrammetrySession.isSupported {
+            for detail in Self.affordableDetails() where result == nil {
+                if let model = try? await photogrammetry(manifest, directory: directory, detail: detail, progress: progress) {
+                    result = ProcessingResult(method: .photogrammetry, model: model)
+                }
+                try Task.checkCancellation()
+            }
+        }
+        let final = try result ?? projectTextures(mesh, manifest: manifest, directory: directory, progress: progress)
+        try JSONEncoder().encode(final).write(to: directory.appending(path: "result.json"))
+        return final
+    }
+
+    private static func affordableDetails() -> [PhotogrammetrySession.Request.Detail] {
+        let cool = [ProcessInfo.ThermalState.nominal, .fair].contains(ProcessInfo.processInfo.thermalState)
+        let roomy = ProcessInfo.processInfo.physicalMemory >= 6 << 30
+        return cool && roomy ? [.medium, .reduced] : [.reduced]
+    }
+
+    private func photogrammetry(_ manifest: ScanManifest, directory: URL, detail: PhotogrammetrySession.Request.Detail,
+                                progress: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> String {
+        var configuration = PhotogrammetrySession.Configuration()
+        configuration.sampleOrdering = .sequential
+        configuration.isObjectMaskingEnabled = true
+        let context = self.context
+        let samples = manifest.keyframes.lazy.compactMap { Self.sample($0, directory: directory, context: context) }
+        let session = try PhotogrammetrySession(input: samples, configuration: configuration)
+        lock.withLock { self.session = session }
+        defer { lock.withLock { self.session = nil } }
+
+        let name = "model.usdz"
+        let url = directory.appending(path: name)
+        try? FileManager.default.removeItem(at: url)
+        try session.process(requests: [.modelFile(url: url, detail: detail)])
+        return try await withTaskCancellationHandler {
+            for try await output in session.outputs {
+                switch output {
+                case .requestProgress(_, let fraction):
+                    progress(ProcessingProgress(stage: "Building photo model", fraction: fraction))
+                case .requestComplete:
+                    return name
+                case .requestError(_, let error):
+                    throw error
+                case .processingCancelled:
+                    throw CancellationError()
+                default:
+                    break
+                }
+            }
+            throw CancellationError()
+        } onCancel: {
+            self.abortPhotogrammetry()
+        }
+    }
+
+    private static func sample(_ keyframe: KeyframeRecord, directory: URL, context: CIContext) -> PhotogrammetrySample? {
+        guard let image = CIImage(contentsOf: directory.appending(path: keyframe.image)),
+              let buffer = pixelBuffer(width: Int(image.extent.width), height: Int(image.extent.height), format: kCVPixelFormatType_32BGRA)
+        else { return nil }
+        context.render(image, to: buffer)
+        var sample = PhotogrammetrySample(id: keyframe.index, image: buffer)
+        sample.gravity = Gravity.inImageFrame(cameraTransform: keyframe.camera.pinhole.transform)
+        if let depth = keyframe.depth,
+           let data = try? Data(contentsOf: directory.appending(path: depth.file)),
+           let map = pixelBuffer(width: depth.camera.width, height: depth.camera.height, format: kCVPixelFormatType_DepthFloat32) {
+            copy(data, into: map, bytesPerRow: depth.camera.width * MemoryLayout<Float>.size)
+            sample.depthDataMap = map
+        }
+        return sample
+    }
+
+    private static func pixelBuffer(width: Int, height: Int, format: OSType) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary
+        CVPixelBufferCreate(nil, width, height, format, attributes, &buffer)
+        return buffer
+    }
+
+    private static func copy(_ data: Data, into buffer: CVPixelBuffer, bytesPerRow: Int) {
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        data.withUnsafeBytes { source in
+            for row in 0..<CVPixelBufferGetHeight(buffer) where (row + 1) * bytesPerRow <= source.count {
+                base.advanced(by: row * stride).copyMemory(from: source.baseAddress!.advanced(by: row * bytesPerRow), byteCount: bytesPerRow)
+            }
+        }
+    }
+
+    private func projectTextures(_ mesh: MeshData, manifest: ScanManifest, directory: URL,
+                                 progress: @escaping @Sendable (ProcessingProgress) -> Void) throws -> ProcessingResult {
+        progress(ProcessingProgress(stage: "Projecting photos onto the LiDAR mesh"))
+        let cameras = manifest.keyframes.map { $0.camera.pinhole }
+        let depths = manifest.keyframes.map { DepthSampler(record: $0.depth, directory: directory) }
+        let assignment = TextureProjection.assign(mesh, cameras: cameras, depthRange: CapturePolicy.forMode(manifest.mode).depthRange) { index, point in
+            depths[index]?.isVisible(point) ?? true
+        }
+        try Task.checkCancellation()
+        let textured = TextureProjection.build(mesh, assignment: assignment, cameras: cameras)
+        let folder = directory.appending(path: "textured", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let texture = { (index: Int) in "frame-\(index).jpg" }
+        let used = Set(assignment.compactMap { $0 }).sorted()
+        for (n, index) in used.enumerated() {
+            progress(ProcessingProgress(stage: "Writing textures", fraction: Double(n) / Double(used.count)))
+            try writeTexture(from: directory.appending(path: manifest.keyframes[index].image), to: folder.appending(path: texture(index)))
+        }
+        try OBJWriter.obj(textured, materialLibrary: "model.mtl").write(to: folder.appending(path: "model.obj"), atomically: true, encoding: .utf8)
+        try OBJWriter.mtl(textured, texture: texture).write(to: folder.appending(path: "model.mtl"), atomically: true, encoding: .utf8)
+        return ProcessingResult(method: .projectedTextures, model: "textured/model.obj")
+    }
+
+    private func writeTexture(from source: URL, to destination: URL) throws {
+        guard let image = CIImage(contentsOf: source), let space = CGColorSpace(name: CGColorSpace.sRGB) else { throw CocoaError(.fileReadCorruptFile) }
+        let scale = min(1, maxTextureSize / max(image.extent.width, image.extent.height))
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let data = context.jpegRepresentation(of: scaled, colorSpace: space,
+                                                     options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.85])
+        else { throw CocoaError(.fileWriteUnknown) }
+        try data.write(to: destination)
+    }
+}
+
+extension ProcessingProgress {
+    init(stage: String) {
+        self.init(stage: stage, fraction: nil)
+    }
+}

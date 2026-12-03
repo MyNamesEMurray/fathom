@@ -47,3 +47,14 @@ struct TextureProjectionTests {
         #expect(mtl.contains("newmtl untextured"))
     }
 }
+
+struct DepthSamplerTests {
+    @Test func hidesPointsBehindSensedSurface() {
+        var sampler = DepthSampler(camera: camera(at: .zero), depths: [Float](repeating: 1, count: 640 * 480))
+        sampler.tolerance = 0.05
+        #expect(sampler.isVisible(SIMD3(0, 0, -1.02)))
+        #expect(!sampler.isVisible(SIMD3(0, 0, -1.5)))
+        #expect(!sampler.isVisible(SIMD3(0, 0, 1)))
+        #expect(DepthSampler(camera: camera(at: .zero), depths: [Float](repeating: 0, count: 640 * 480)).isVisible(SIMD3(0, 0, -3)))
+    }
+}
