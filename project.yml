@@ -28,6 +28,7 @@ targets:
         CFBundleDisplayName: Fathom
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
+        UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
   FathomTests:
