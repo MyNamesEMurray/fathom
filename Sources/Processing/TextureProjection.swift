@@ -64,8 +64,9 @@ enum TextureProjection {
 }
 
 enum Gravity {
-    static func inImageFrame(cameraTransform: simd_float4x4) -> SIMD3<Double> {
-        let local = simd_float3x3(cameraTransform).transpose * SIMD3<Float>(0, -1, 0)
-        return SIMD3(Double(local.x), Double(-local.y), Double(-local.z))
+    // ARKit camera axes follow the landscape-right sensor; CoreMotion device axes follow portrait.
+    static func inDeviceFrame(cameraTransform: simd_float4x4) -> SIMD3<Double> {
+        let camera = simd_float3x3(cameraTransform).transpose * SIMD3<Float>(0, -1, 0)
+        return SIMD3(Double(camera.y), Double(-camera.x), Double(camera.z))
     }
 }

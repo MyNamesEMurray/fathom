@@ -32,8 +32,11 @@ struct TextureProjectionTests {
         #expect(mesh.uvs[3] == .zero)
     }
 
-    @Test func gravityPointsDownInImage() {
-        #expect(Gravity.inImageFrame(cameraTransform: matrix_identity_float4x4) == SIMD3(0, 1, 0))
+    @Test func gravityInDeviceAxes() {
+        #expect(Gravity.inDeviceFrame(cameraTransform: matrix_identity_float4x4) == SIMD3(-1, 0, 0))
+        let portrait = simd_float4x4(simd_quatf(angle: -.pi / 2, axis: SIMD3(0, 0, 1)))
+        let g = Gravity.inDeviceFrame(cameraTransform: portrait)
+        #expect(abs(g.x) < 1e-6 && abs(g.y + 1) < 1e-6 && abs(g.z) < 1e-6)
     }
 
     @Test func writesOBJAndMTL() {

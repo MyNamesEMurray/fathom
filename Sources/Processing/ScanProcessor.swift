@@ -1,4 +1,5 @@
 import CoreImage
+import CoreMotion
 import Foundation
 import RealityKit
 
@@ -36,22 +37,14 @@ final class ScanProcessor: @unchecked Sendable {
 
         var result: ProcessingResult?
         if manifest.mode == .object, manifest.keyframes.count >= 10, PhotogrammetrySession.isSupported {
-            for detail in Self.affordableDetails() where result == nil {
-                if let model = try? await photogrammetry(manifest, directory: directory, detail: detail, progress: progress) {
-                    result = ProcessingResult(method: .photogrammetry, model: model)
-                }
-                try Task.checkCancellation()
+            if let model = try? await photogrammetry(manifest, directory: directory, detail: .reduced, progress: progress) {
+                result = ProcessingResult(method: .photogrammetry, model: model)
             }
+            try Task.checkCancellation()
         }
         let final = try result ?? projectTextures(mesh, manifest: manifest, directory: directory, progress: progress)
         try JSONEncoder().encode(final).write(to: directory.appending(path: "result.json"))
         return final
-    }
-
-    private static func affordableDetails() -> [PhotogrammetrySession.Request.Detail] {
-        let cool = [ProcessInfo.ThermalState.nominal, .fair].contains(ProcessInfo.processInfo.thermalState)
-        let roomy = ProcessInfo.processInfo.physicalMemory >= 6 << 30
-        return cool && roomy ? [.medium, .reduced] : [.reduced]
     }
 
     private func photogrammetry(_ manifest: ScanManifest, directory: URL, detail: PhotogrammetrySession.Request.Detail,
@@ -96,7 +89,8 @@ final class ScanProcessor: @unchecked Sendable {
         else { return nil }
         context.render(image, to: buffer)
         var sample = PhotogrammetrySample(id: keyframe.index, image: buffer)
-        sample.gravity = Gravity.inImageFrame(cameraTransform: keyframe.camera.pinhole.transform)
+        let gravity = Gravity.inDeviceFrame(cameraTransform: keyframe.camera.pinhole.transform)
+        sample.gravity = CMAcceleration(x: gravity.x, y: gravity.y, z: gravity.z)
         if let depth = keyframe.depth,
            let data = try? Data(contentsOf: directory.appending(path: depth.file)),
            let map = pixelBuffer(width: depth.camera.width, height: depth.camera.height, format: kCVPixelFormatType_DepthFloat32) {
