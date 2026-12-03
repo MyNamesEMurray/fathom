@@ -1,0 +1,206 @@
+# Build and test on every push and fork PR. Upload to TestFlight only on a manual run with
+# upload_to_testflight checked, or on a v* tag. See README.md for secrets and setup.
+#
+# Signing follows TubeRemote and Buzzwire-Godot: the archive is built unsigned, and only the export
+# step signs, with automatic signing through the App Store Connect API key. A fresh runner holds no
+# private keys, so without APPLE_DISTRIBUTION_CERT_P12 Apple may issue a new distribution certificate
+# per run until the account hits its cap. Importing one team certificate prevents that.
+name: iOS
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**", "LICENSE", ".gitignore"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE", ".gitignore"]
+  workflow_dispatch:
+    inputs:
+      upload_to_testflight:
+        description: Sign and upload this build to TestFlight
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Release runs get their own group so a later push never cancels an upload.
+  group: ios-${{ github.ref }}-${{ (inputs.upload_to_testflight || github.ref_type == 'tag') && 'release' || 'ci' }}
+  cancel-in-progress: ${{ !(inputs.upload_to_testflight || github.ref_type == 'tag') }}
+
+jobs:
+  build:
+    # Branches in this repo are already built by their push; pull_request only adds builds for forks.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/xcode
+      - name: Pick a simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; r=json.load(sys.stdin)['devices']; print(next(d['udid'] for k in sorted(r, reverse=True) if 'iOS' in k for d in r[k] if 'iPhone' in d['name']))")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+      - name: Test
+        run: |
+          set -o pipefail
+          xcodebuild test -project Fathom.xcodeproj -scheme Fathom \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Build (unsigned, device)
+        run: |
+          set -o pipefail
+          xcodebuild build -project Fathom.xcodeproj -scheme Fathom \
+            -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}"
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Fathom.app Payload/
+          zip -qry Fathom-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fathom-unsigned-${{ github.run_number }}
+          path: Fathom-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+  testflight:
+    needs: build
+    if: (github.event_name == 'workflow_dispatch' && inputs.upload_to_testflight) || (github.event_name == 'push' && github.ref_type == 'tag')
+    runs-on: xcode-27
+    timeout-minutes: 45
+    concurrency:
+      group: testflight
+      cancel-in-progress: false
+    steps:
+      - name: Check secrets
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_DISTRIBUTION_CERT_P12: ${{ secrets.APPLE_DISTRIBUTION_CERT_P12 }}
+          APPLE_DISTRIBUTION_CERT_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERT_PASSWORD }}
+        run: |
+          missing=()
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing repository secrets: ${missing[*]}. Add them in Settings > Secrets and variables > Actions (see README.md)."
+            exit 1
+          fi
+          if [ -n "$APPLE_DISTRIBUTION_CERT_P12" ] && [ -z "$APPLE_DISTRIBUTION_CERT_PASSWORD" ]; then
+            echo "::error::APPLE_DISTRIBUTION_CERT_P12 is set but APPLE_DISTRIBUTION_CERT_PASSWORD is missing."
+            exit 1
+          fi
+          case "$ASC_KEY_P8" in
+            *"BEGIN PRIVATE KEY"*) ;;
+            *) echo "::error::ASC_KEY_P8 must be the whole .p8 file, including the BEGIN/END PRIVATE KEY lines."; exit 1 ;;
+          esac
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/xcode
+      - name: Write App Store Connect API key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf "%s\n" "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+      - name: Import the signing certificate
+        env:
+          P12: ${{ secrets.APPLE_DISTRIBUTION_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERT_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then
+            echo "::warning::APPLE_DISTRIBUTION_CERT_P12 is not set. Export relies on Apple's managed signing, which may create a certificate per run."
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+          echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security -f pkcs12
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # Without a partition list codesign waits on a prompt nobody can answer.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          # -s replaces the search list, so name the existing keychains again.
+          security list-keychains -d user -s "$KEYCHAIN" \
+            $(security list-keychains -d user | tr -d '"')
+          if security find-identity -v -p codesigning "$KEYCHAIN" | grep -q "0 valid identities found"; then
+            echo "::error::The .p12 imported but holds no code-signing identity. If openssl 3 made it, re-export with -legacy."
+            exit 1
+          fi
+      - name: Archive (unsigned)
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          # A tag v1.2 sets the app version to 1.2; other runs keep MARKETING_VERSION from project.yml.
+          VERSION=()
+          if [ "$GITHUB_REF_TYPE" = tag ]; then VERSION=(MARKETING_VERSION="${GITHUB_REF_NAME#v}"); fi
+          # Signing here would ask Apple for a development certificate and a registered device.
+          xcodebuild archive -project Fathom.xcodeproj -scheme Fathom \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Fathom.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" "${VERSION[@]}"
+      - name: Export signed IPA
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          for destination in export upload; do
+            cat > "$RUNNER_TEMP/ExportOptions-$destination.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>$destination</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>uploadSymbols</key><true/>
+          </dict></plist>
+          PLIST
+          done
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Fathom.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions-export.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fathom-signed-${{ github.run_number }}
+          path: ${{ runner.temp }}/export/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Fathom.xcarchive" \
+            -exportPath "$RUNNER_TEMP/upload" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions-upload.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      # The keychain and key file hold private keys; never leave them behind.
+      - name: Remove signing material
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/keys"
+          if [ -n "$KEYCHAIN" ]; then security delete-keychain "$KEYCHAIN" || true; fi
