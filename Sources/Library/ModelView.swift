@@ -2,7 +2,7 @@ import SceneKit
 import SwiftUI
 
 struct ModelView: UIViewRepresentable {
-    let url: URL
+    let scan: ScanSummary
     @Binding var measurement: Float?
 
     func makeCoordinator() -> Coordinator {
@@ -11,7 +11,7 @@ struct ModelView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
-        view.scene = (try? SCNScene(url: url)) ?? SCNScene()
+        view.scene = (try? scan.scene()) ?? SCNScene()
         view.allowsCameraControl = true
         view.autoenablesDefaultLighting = true
         view.backgroundColor = .systemBackground

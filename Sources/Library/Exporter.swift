@@ -1,6 +1,7 @@
 import Foundation
 import ModelIO
 import SceneKit
+import SceneKit.ModelIO
 
 enum ExportFormat: String, CaseIterable, Identifiable {
     case usdz = "USDZ"
@@ -27,11 +28,11 @@ enum Exporter {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = "Fathom \(scan.created.formatted(.iso8601.year().month().day()))"
         switch (format, result.method) {
-        case (.usdz, .photogrammetry):
+        case (.usdz, .photogrammetry) where result.scale == nil:
             return [try copy(model, to: folder.appending(path: "\(name).usdz"))]
-        case (.usdz, .projectedTextures):
+        case (.usdz, _):
             let url = folder.appending(path: "\(name).usdz")
-            guard try SCNScene(url: model).write(to: url, options: nil, delegate: nil, progressHandler: nil) else {
+            guard let scene = try scan.scene(), scene.write(to: url, options: nil, delegate: nil, progressHandler: nil) else {
                 throw ExportError.notSupported("USDZ")
             }
             return [url]
@@ -39,7 +40,8 @@ enum Exporter {
             return try FileManager.default.contentsOfDirectory(at: model.deletingLastPathComponent(), includingPropertiesForKeys: nil)
         case (.obj, .photogrammetry):
             guard MDLAsset.canExportFileExtension("obj") else { throw ExportError.notSupported("OBJ") }
-            let asset = MDLAsset(url: model)
+            guard let scene = try scan.scene() else { return [] }
+            let asset = MDLAsset(scnScene: scene)
             asset.loadTextures()
             let url = folder.appending(path: "\(name).obj")
             try asset.export(to: url)

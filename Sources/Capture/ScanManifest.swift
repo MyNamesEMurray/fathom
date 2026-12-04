@@ -5,6 +5,7 @@ struct ScanManifest: Codable, Equatable {
     var id: UUID
     var created: Date
     var mode: ScanMode
+    var focus: FocusRegion?
     var keyframes: [KeyframeRecord] = []
 }
 

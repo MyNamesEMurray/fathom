@@ -1,4 +1,5 @@
 import Foundation
+import SceneKit
 
 struct ScanSummary: Identifiable, Hashable {
     var id: UUID
@@ -10,6 +11,18 @@ struct ScanSummary: Identifiable, Hashable {
     var result: ProcessingResult?
 
     var modelURL: URL? { result.map { directory.appending(path: $0.model) } }
+
+    func scene() throws -> SCNScene? {
+        guard let modelURL else { return nil }
+        let scene = try SCNScene(url: modelURL)
+        if let scale = result?.scale {
+            let container = SCNNode()
+            container.scale = SCNVector3(scale, scale, scale)
+            scene.rootNode.childNodes.forEach(container.addChildNode)
+            scene.rootNode.addChildNode(container)
+        }
+        return scene
+    }
 }
 
 enum ScanStore {

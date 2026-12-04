@@ -10,8 +10,8 @@ struct ScanDetailView: View {
 
     var body: some View {
         Group {
-            if let model = scan.modelURL {
-                ModelView(url: model, measurement: $measurement)
+            if scan.result != nil {
+                ModelView(scan: scan, measurement: $measurement)
                     .ignoresSafeArea(edges: .bottom)
                     .overlay(alignment: .bottom) { measureBar }
             } else {
@@ -25,6 +25,13 @@ struct ScanDetailView: View {
                 Menu("Export", systemImage: "square.and.arrow.up") {
                     ForEach(ExportFormat.allCases) { format in
                         Button(format.rawValue) { export(format) }
+                    }
+                    Divider()
+                    Button("Rebuild model", systemImage: "arrow.clockwise") {
+                        try? FileManager.default.removeItem(at: scan.directory.appending(path: "result.json"))
+                        scan.result = nil
+                        measurement = nil
+                        job.run(scan.directory)
                     }
                 }
             }

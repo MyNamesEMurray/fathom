@@ -49,6 +49,7 @@ final class ScanEngine: NSObject, ARSessionDelegate, @unchecked Sendable {
     private var lastEvaluation = 0.0
     private var status = ScanStatus()
     private var manifest: ScanManifest?
+    private var focus: FocusRegion?
     private var directory: URL?
     private var stopCompletion: (@Sendable (URL?) -> Void)?
 
@@ -87,6 +88,7 @@ final class ScanEngine: NSObject, ARSessionDelegate, @unchecked Sendable {
         }
         queue.async {
             self.scanning = false
+            self.focus = nil
             self.meshes = [:]
             self.sample = ([], [])
             self.coverage = CoverageGrid(voxelSize: self.policy.voxelSize)
@@ -110,7 +112,9 @@ final class ScanEngine: NSObject, ARSessionDelegate, @unchecked Sendable {
             self.selector = KeyframeSelector(policy: self.policy)
             self.motion = MotionMeter()
             self.coverage = CoverageGrid(voxelSize: self.policy.voxelSize)
-            self.manifest = ScanManifest(id: id, created: Date(), mode: mode)
+            self.focus = mode == .object ? self.focusAhead() : nil
+            self.manifest = ScanManifest(id: id, created: Date(), mode: mode, focus: self.focus)
+            self.rebuildSample()
             self.directory = directory
             self.lastEvaluation = 0
             self.scanning = true
@@ -190,8 +194,10 @@ final class ScanEngine: NSObject, ARSessionDelegate, @unchecked Sendable {
             manifest?.keyframes.append(record)
             var allPoints: [SIMD3<Float>] = [], allNormals: [SIMD3<Float>] = []
             for mesh in meshes.values {
-                allPoints += mesh.positions
-                allNormals += mesh.normals.count == mesh.positions.count ? mesh.normals : Array(repeating: .zero, count: mesh.positions.count)
+                for (i, point) in mesh.positions.enumerated() where focus?.contains(point) ?? true {
+                    allPoints.append(point)
+                    allNormals.append(i < mesh.normals.count ? mesh.normals[i] : .zero)
+                }
             }
             coverage.record(camera: record.camera.pinhole, points: allPoints, normals: allNormals, depthRange: policy.depthRange)
             recolorAll()
@@ -308,7 +314,7 @@ final class ScanEngine: NSObject, ARSessionDelegate, @unchecked Sendable {
         let stride = max(1, total / sampleLimit)
         var points: [SIMD3<Float>] = [], normals: [SIMD3<Float>] = []
         for mesh in meshes.values {
-            for i in Swift.stride(from: 0, to: mesh.positions.count, by: stride) {
+            for i in Swift.stride(from: 0, to: mesh.positions.count, by: stride) where focus?.contains(mesh.positions[i]) ?? true {
                 points.append(mesh.positions[i])
                 normals.append(i < mesh.normals.count ? mesh.normals[i] : .zero)
             }
@@ -318,13 +324,28 @@ final class ScanEngine: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     private func geometry(for mesh: MeshData) -> SCNGeometry {
         let vertices = SCNGeometrySource(vertices: mesh.positions.map { SCNVector3($0.x, $0.y, $0.z) })
-        let colors = mesh.positions.map { Self.color(views: coverage.views(at: $0), target: policy.targetViews) }
+        let colors = mesh.positions.map { point in
+            manifest == nil || !(focus?.contains(point) ?? true)
+                ? SIMD4<Float>(1, 1, 1, 0.12)
+                : Self.color(views: coverage.views(at: point), target: policy.targetViews)
+        }
         let colorSource = SCNGeometrySource(data: colors.withUnsafeBytes { Data($0) }, semantic: .color, vectorCount: colors.count,
                                             usesFloatComponents: true, componentsPerVector: 4, bytesPerComponent: 4,
                                             dataOffset: 0, dataStride: MemoryLayout<SIMD4<Float>>.stride)
         let geometry = SCNGeometry(sources: [vertices, colorSource], elements: [SCNGeometryElement(indices: mesh.indices, primitiveType: .triangles)])
         geometry.materials = [material]
         return geometry
+    }
+
+    private func focusAhead() -> FocusRegion? {
+        guard let frame = session.currentFrame else { return nil }
+        let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: 0.5), allowing: .estimatedPlane, alignment: .any)
+        if let hit = session.raycast(query).first {
+            let t = hit.worldTransform.columns.3
+            return FocusRegion(center: SIMD3(t.x, t.y, t.z))
+        }
+        let ahead = frame.camera.transform * SIMD4<Float>(0, 0, -0.5, 1)
+        return FocusRegion(center: SIMD3(ahead.x, ahead.y, ahead.z))
     }
 
     private static func color(views: Int, target: Int) -> SIMD4<Float> {

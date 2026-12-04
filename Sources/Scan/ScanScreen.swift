@@ -66,10 +66,22 @@ struct ScanScreen: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 240)
+                Text(model.mode == .object
+                     ? "Put the object in the middle of the screen, then tap Start. Only the area around it is scanned."
+                     : "Tap Start, then walk slowly around the room.")
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
                 captureButton("Start", systemImage: "record.circle", action: model.start)
             case .scanning:
                 Text("\(model.status.keyframes) frames")
                     .font(.headline.monospacedDigit())
+                HStack(spacing: 12) {
+                    legend(.red, "Not captured")
+                    legend(.yellow, "Needs more angles")
+                    legend(.green, "Done")
+                }
+                .font(.caption)
                 captureButton("Stop", systemImage: "stop.circle.fill") { model.stop(onSaved: onSaved) }
             case .saving:
                 ProgressView("Saving")
@@ -81,6 +93,14 @@ struct ScanScreen: View {
         }
         .padding()
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    private func legend(_ color: Color, _ title: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Circle().fill(color).frame(width: 10, height: 10)
+        }
     }
 
     private func captureButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {

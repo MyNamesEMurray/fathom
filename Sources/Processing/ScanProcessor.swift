@@ -17,6 +17,7 @@ enum ProcessingMethod: String, Codable, Hashable, Sendable {
 struct ProcessingResult: Codable, Hashable, Sendable {
     var method: ProcessingMethod
     var model: String
+    var scale: Float?
 }
 
 final class ScanProcessor: @unchecked Sendable {
@@ -43,14 +44,16 @@ final class ScanProcessor: @unchecked Sendable {
     func process(_ directory: URL, progress: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> ProcessingResult {
         progress(ProcessingProgress(stage: "Cleaning mesh"))
         let manifest = try JSONDecoder().decode(ScanManifest.self, from: Data(contentsOf: directory.appending(path: "scan.json")))
-        let mesh = MeshCleanup.clean(try MeshData(decoding: Data(contentsOf: directory.appending(path: "mesh.bin"))))
+        var raw = try MeshData(decoding: Data(contentsOf: directory.appending(path: "mesh.bin")))
+        if let focus = manifest.focus { raw = focus.crop(raw) }
+        let mesh = MeshCleanup.clean(raw)
         try mesh.encoded().write(to: directory.appending(path: "mesh-clean.bin"))
         try Task.checkCancellation()
 
         var result: ProcessingResult?
         if manifest.mode == .object, manifest.keyframes.count >= 10, PhotogrammetrySession.isSupported {
-            if let model = try? await photogrammetry(manifest, directory: directory, detail: .reduced, progress: progress) {
-                result = ProcessingResult(method: .photogrammetry, model: model)
+            if let (model, scale) = try? await photogrammetry(manifest, directory: directory, detail: .reduced, progress: progress) {
+                result = ProcessingResult(method: .photogrammetry, model: model, scale: scale)
             }
             try Task.checkCancellation()
         }
@@ -60,7 +63,7 @@ final class ScanProcessor: @unchecked Sendable {
     }
 
     private func photogrammetry(_ manifest: ScanManifest, directory: URL, detail: PhotogrammetrySession.Request.Detail,
-                                progress: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> String {
+                                progress: @escaping @Sendable (ProcessingProgress) -> Void) async throws -> (String, Float?) {
         var configuration = PhotogrammetrySession.Configuration()
         configuration.sampleOrdering = .sequential
         configuration.isObjectMaskingEnabled = true
@@ -73,16 +76,30 @@ final class ScanProcessor: @unchecked Sendable {
         let name = "model.usdz"
         let url = directory.appending(path: name)
         try? FileManager.default.removeItem(at: url)
-        try session.process(requests: [.modelFile(url: url, detail: detail)])
+        // Object Capture picks its own scale; ARKit camera positions are in metres, so their spacing gives the true scale.
+        let reference = Dictionary(uniqueKeysWithValues: manifest.keyframes.map { ($0.index, $0.camera.pinhole.position) })
+        try session.process(requests: [.modelFile(url: url, detail: detail), .poses])
         return try await withTaskCancellationHandler {
+            var modelDone = false
+            var scale: Float?
+            var posesDone = false
             for try await output in session.outputs {
                 switch output {
                 case .requestProgress(_, let fraction):
                     progress(ProcessingProgress(stage: "Building photo model", fraction: fraction))
+                case .requestComplete(_, .poses(let poses)):
+                    scale = ModelScale.estimate(reference: reference, model: poses.posesBySample.mapValues(\.translation))
+                    posesDone = true
+                    if modelDone { return (name, scale) }
                 case .requestComplete:
-                    return name
-                case .requestError(_, let error):
-                    throw error
+                    modelDone = true
+                    if posesDone { return (name, scale) }
+                case .processingComplete:
+                    if modelDone { return (name, scale) }
+                case .requestError(let request, let error):
+                    guard case .poses = request else { throw error }
+                    posesDone = true
+                    if modelDone { return (name, scale) }
                 case .processingCancelled:
                     throw CancellationError()
                 default:
@@ -151,7 +168,7 @@ final class ScanProcessor: @unchecked Sendable {
         }
         try OBJWriter.obj(textured, materialLibrary: "model.mtl").write(to: folder.appending(path: "model.obj"), atomically: true, encoding: .utf8)
         try OBJWriter.mtl(textured, texture: texture).write(to: folder.appending(path: "model.mtl"), atomically: true, encoding: .utf8)
-        return ProcessingResult(method: .projectedTextures, model: "textured/model.obj")
+        return ProcessingResult(method: .projectedTextures, model: "textured/model.obj", scale: nil)
     }
 
     private func writeTexture(from source: URL, to destination: URL) throws {
